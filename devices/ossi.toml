@@ -4,7 +4,12 @@ brand = "OnePlus"
 model = "OnePlus Pad 2 Pro"
 ab = true
 soc = { hans = "骁龙®8至尊版移动平台", hant = "Snapdragon® 8 Elite 行動平台", en = "Snapdragon® 8 Elite Mobile Platform" }
-os_version_prop = "ro.build.display.id"
+# The version the system calls itself: ColorOS puts it in the OTA
+# version, OPD2413_11.A.01_001_202611042357, in my_product's own
+# build.prop at that partition's root. ro.build.display.id is the AOSP
+# build the partitions were made from, CP2A.260605.016, which the
+# system's own About page does not show either.
+os_version_prop = "ro.build.version.ota"
 
 # The panel's own mode is 3392x2400, which the tablet holds in landscape;
 # the system's density is 420.
@@ -15,12 +20,7 @@ density = 420
 diagonal = 13.2
 # roundedCorners of the internal display in the system's own display info.
 corner_radius = 78
-# The panel has two DSI links, one for each half of the screen, and its
-# driver puts it into its own low-power state (SDE_MODE_DPMS_LP2) when the
-# backlight goes out. Coming back from there the half the master drives
-# stays dark, so the screen is kept lit rather than risk waking to half of
-# it.
-keep_lit = true
+
 
 # The touchscreen: Novatek NT36536 over SPI, which reports positions
 # itself, so nothing is written to it. Its driver, with the modules it

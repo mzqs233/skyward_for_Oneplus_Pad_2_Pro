@@ -264,7 +264,10 @@ impl SystemProps {
 
 /// The order init reads build.prop files in at boot; later files override
 /// earlier ones.
-const PROP_ORDER: [&str; 8] = ["system", "system_ext", "system_dlkm", "vendor", "vendor_dlkm", "odm_dlkm", "odm", "product"];
+const PROP_ORDER: [&str; 12] = [
+    "system", "system_ext", "system_dlkm", "vendor", "vendor_dlkm", "odm_dlkm", "odm", "product", "my_product", "my_stock", "my_heytap",
+    "my_bigball",
+];
 
 /// What init names the properties the bootloader passes.
 const BOOT_PROPS: &str = "ro.boot.";
@@ -283,10 +286,14 @@ pub fn installed_props(slot: Slot) -> Result<HashMap<String, String>> {
     parts.sort_by_key(|m| PROP_ORDER.iter().position(|b| *b == base(m)).unwrap_or(PROP_ORDER.len()));
     let mut props: HashMap<String, String> = skyward_sys::props(BOOT_PROPS).into_iter().collect();
     for m in &parts {
+        // Where a partition keeps its build.prop: system under a folder of
+        // its own, most under etc, and some makers' own partitions at the
+        // root - the OnePlus Pad 2 Pro's my_product and my_stock keep it
+        // there, and the version the system calls itself is in the first's.
         let files: &[&str] = match base(m).as_str() {
-            "system" => &["system/build.prop"],
+            "system" => &["system/build.prop", "build.prop"],
             "vendor" => &["default.prop", "build.prop"],
-            _ => &["etc/build.prop"],
+            _ => &["etc/build.prop", "build.prop"],
         };
         for f in files {
             let path = m.mount_point.join(f);
