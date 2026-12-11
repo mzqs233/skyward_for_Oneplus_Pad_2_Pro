@@ -5,7 +5,9 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
 
 /// Where GitHub answers which release of Skyward is the newest.
-pub const LATEST: &str = "https://api.github.com/repos/kirklin/skyward/releases/latest";
+/// This build's own releases: the fork it is put out from, whose tags carry
+/// the tablet it was made for.
+pub const LATEST: &str = "https://api.github.com/repos/mzqs233/skyward_for_Oneplus_Pad_2_Pro/releases/latest";
 
 /// The version of GitHub's API the answer is read as.
 const API_VERSION: &str = "2022-11-28";
