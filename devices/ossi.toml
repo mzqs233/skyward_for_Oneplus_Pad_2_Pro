@@ -64,6 +64,14 @@ libraries = ["/system/lib64", "/vendor/lib64"]
 service = "android.hardware.wifi.supplicant.ISupplicant/default"
 probe = "http://connect.rom.miui.com/generate_204"
 
+# The tablet's own recovery init starts phoenix_recovery, which counts down
+# from vendor.oplus.phoenix.recovery.cmd, reboot_300_0, and restarts the
+# tablet when the system it waits for does not come up. A recovery never
+# boots that system, so it is left out: the service's own lines stay, and
+# only the line that starts it is taken away.
+[init]
+without = ["phoenix_recovery"]
+
 # The stock build the recovery is made on: the Chinese system's
 # OPD2413_17.0.0.103(CN01). Its recovery partition is read from the tablet
 # itself, which is rooted, so no package on a server is named here.
