@@ -101,12 +101,20 @@ merged, super and the logical partitions in it are not flashed.
 
 ## Supported devices
 
+### Xiaomi
+
 | Device | Codename | Tested system version |
 | --- | --- | --- |
 | Xiaomi 17 Ultra | `nezha` | OS4.0.4.0.XPACNXM (Android 17) |
 | Xiaomi 13 Ultra | `ishtar` | OS3.0.308.0.WMACNXM (Android 16) |
 | REDMI K60 Pro | `socrates` | OS4.0.0.24.XMKCNXM (Android 17) |
 | Xiaomi 15 Pro | `haotian` | OS3.0.309.0.WOBCNXM (Android 16) |
+
+### OPPO / OnePlus
+
+| Device | Codename | Tested system version |
+| --- | --- | --- |
+| OnePlus Pad 2 Pro | `ossi` | OPD2413_17.0.0.103(CN01) (Android 17) |
 
 ### 🚧 Under construction
 
@@ -116,6 +124,8 @@ decrypting the data partition takes are read on the phone from the installed
 system's own init scripts and service descriptions; what is read has been checked
 against each model's stock firmware, and how those programs run on these models has
 not been verified.
+
+#### Xiaomi
 
 | Device | Codename | Built on |
 | --- | --- | --- |
