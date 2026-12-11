@@ -3,7 +3,9 @@
 //! beside it while file transfer is on.
 
 use crate::{prop, set_prop, wait_prop};
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
+use std::fs;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -46,4 +48,40 @@ pub fn set(config: &str, timeout: Duration) -> Result<()> {
 pub fn switch(config: &str, timeout: Duration) -> Result<()> {
     set("none", timeout)?;
     set(config, timeout)
+}
+
+/// Keep the port's controller, and the glue device above it, from
+/// suspending themselves.
+///
+/// The kernel gives a controller its own runtime power management, and by
+/// default suspends it about as soon as it stops being busy - a host that
+/// is waiting for nothing but a command counts as not busy. Suspended, the
+/// port stops answering, and the controller then reports `not attached`,
+/// which reads as the cable having been pulled: the screen stays off, the
+/// phone is taken as having nothing to keep it awake, and it stops a port
+/// that was never unplugged.
+///
+/// Nothing else in a recovery tells the controller to stay up, as the
+/// system's own USB service does. So it is told here, once, before any
+/// sleep: with `on`, the kernel leaves it running and only suspends it for
+/// a system sleep, which is the phone's own decision and not the
+/// controller's.
+pub fn keep_awake() -> Result<()> {
+    let controller = prop("sys.usb.controller").context("init names no USB controller")?;
+    // The port's device controller sits under the glue device that holds
+    // its registers, and the kernel suspends either one on its own.
+    let udc = Path::new("/sys/class/udc").join(&controller);
+    let device = fs::canonicalize(udc.join("device"))
+        .with_context(|| format!("follow {}", udc.join("device").display()))?;
+    let mut held = Vec::new();
+    // The controller, then the glue device above it.
+    for dir in [Some(device.clone()), device.parent().map(Path::to_path_buf)].into_iter().flatten() {
+        let control = dir.join("power").join("control");
+        if control.is_file() {
+            fs::write(&control, "on").with_context(|| format!("write on to {}", control.display()))?;
+            held.push(control);
+        }
+    }
+    anyhow::ensure!(!held.is_empty(), "no power control under {}", device.display());
+    Ok(())
 }

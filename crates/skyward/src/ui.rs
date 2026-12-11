@@ -1112,6 +1112,14 @@ fn job_end(end: filework::End) -> JobEnd {
 pub fn run(cfg: &DeviceConfig, programs: &[Service], font: &Path, mono: &Path, request: bcb::Request, start: Screen, dump: Option<&Path>) -> Result<()> {
     let mut pages = Pages::open(cfg, programs, font, mono, request, start, dump)?;
     pages.begin()?;
+    // The port's controller suspends itself as soon as nothing is moving
+    // on it, and a host waiting for nothing but a command counts as
+    // nothing: the port then stops answering and reads as unplugged, which
+    // is the one thing that lets the phone sleep with a cable still in.
+    // A device whose controller has no such control is left as it is.
+    if let Err(e) = skyward_sys::usb::keep_awake() {
+        eprintln!("usb: the port's controller keeps its own power: {e:#}");
+    }
     // The phone sleeps while its screen is off and nothing needs it awake.
     let sleeper = Sleeper::start()?;
     // A uevent may be a charger or a computer attached or taken away: the
