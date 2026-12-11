@@ -28,7 +28,7 @@ corner_radius = 78
 # persist.sys.recovery.input.rotation; 270 is where that turn is taken to
 # land the controller's corners on the panel's.
 [modules]
-sources = ["vendor_boot", "vendor_dlkm", "vendor"]
+sources = ["vendor_boot", "vendor_dlkm", "vendor", "system_dlkm"]
 load = ["oplus_bsp_tp_nt36536_noflash"]
 
 [touch]
