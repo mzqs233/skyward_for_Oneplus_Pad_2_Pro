@@ -15,6 +15,12 @@ density = 420
 diagonal = 13.2
 # roundedCorners of the internal display in the system's own display info.
 corner_radius = 78
+# The panel has two DSI links, one for each half of the screen, and its
+# driver puts it into its own low-power state (SDE_MODE_DPMS_LP2) when the
+# backlight goes out. Coming back from there the half the master drives
+# stays dark, so the screen is kept lit rather than risk waking to half of
+# it.
+keep_lit = true
 
 # The touchscreen: Novatek NT36536 over SPI, which reports positions
 # itself, so nothing is written to it. Its driver, with the modules it

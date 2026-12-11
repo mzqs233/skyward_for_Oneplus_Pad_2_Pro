@@ -1206,6 +1206,10 @@ pub struct App {
     split: Option<split::Split>,
     /// How round the screen's corners are, in pixels.
     corners: f32,
+    /// Whether the panel stays lit however long nothing is done: a screen
+    /// that a driver cannot bring all of back out of its own low-power
+    /// state is better kept out of it.
+    keep_lit: bool,
     dirty: bool,
     w: u32,
     h: u32,
@@ -1280,6 +1284,7 @@ impl App {
             backdrop: None,
             split,
             corners: 0.0,
+            keep_lit: false,
             dirty: true,
             w,
             h,
@@ -1360,6 +1365,12 @@ impl App {
     /// leading corners of a page sliding over another.
     pub fn set_screen_corners(&mut self, radius: f32) {
         self.corners = radius;
+    }
+
+    /// Keep the panel lit however long nothing is done, for a screen whose
+    /// driver cannot bring all of it back out of its own low-power state.
+    pub fn set_keep_lit(&mut self, keep: bool) {
+        self.keep_lit = keep;
     }
 
     pub fn theme(&self) -> Theme {
@@ -1444,6 +1455,9 @@ impl App {
     /// When sitting idle next changes the lit panel: when it dims, or once
     /// it is dimming, when it goes off.
     fn idle_due(&self) -> Option<u64> {
+        if self.keep_lit {
+            return None;
+        }
         let (active, after) = (self.active?, SCREEN_OFF[self.state.screen_off]?);
         if !self.display_on {
             return None;

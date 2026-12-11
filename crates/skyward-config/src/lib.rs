@@ -343,6 +343,12 @@ pub struct Display {
     /// sliding over another rounds its leading corners to it.
     #[serde(default)]
     pub corner_radius: u32,
+    /// Whether the panel stays lit however long nothing is done. A phone
+    /// whose display driver cannot bring all of its screen back out of the
+    /// low-power state it enters when the backlight goes out shows part of
+    /// it dark on waking; such a phone keeps its screen on.
+    #[serde(default)]
+    pub keep_lit: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
