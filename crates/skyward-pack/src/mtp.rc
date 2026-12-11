@@ -6,7 +6,11 @@ on fs && property:sys.usb.configfs=1
     mkdir /dev/usb-ffs/mtp 0770 root root
     mount functionfs mtp /dev/usb-ffs/mtp rmode=0770,fmode=0660,uid=0,gid=0
 
-on property:sys.usb.config=mtp,adb && property:sys.usb.config_disable=0
+# sys.usb.config_disable is what a phone's own USB service sets while it
+# holds the port, and a recovery that runs none leaves it unset. A rule
+# waiting for it to be 0 then never fires, adbd is never started for this
+# configuration, and the port offers nothing at all.
+on property:sys.usb.config=mtp,adb
     start adbd
 
 on property:sys.usb.config=mtp,adb && property:sys.usb.ffs.ready=1 && property:sys.usb.ffs.mtp.ready=1 && property:sys.usb.configfs=1
