@@ -471,8 +471,7 @@ pub mod kms {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Power {
         On,
-        /// The panel rests in its low-power mode, the display processor
-        /// stopped.
+        /// The panel rests in a low-power state, the CRTC still running.
         Resting,
         Off,
     }
@@ -497,6 +496,9 @@ pub mod kms {
         mode_id: property::Handle,
         /// The panel's preferred mode, which it comes up in, and its
         /// fastest, which it switches to after, where that is another.
+        /// The preferred one is given back to the CRTC as it starts again,
+        /// which is what has the driver set the panel's two DSI links up
+        /// once more.
         preferred: property::Value<'static>,
         fastest: Option<property::Value<'static>>,
         /// The sub-pixel rendering setup the CRTC takes with each mode,
@@ -727,8 +729,16 @@ pub mod kms {
                 spr.as_ref().map(|(_, _, name)| format!(", sub-pixel rendering through {name}")).unwrap_or_default()
             );
             let spr = spr.map(|(id, setup, _)| (id, setup));
+            // The lightest low-power state the connector names, LP1 where
+            // it has one: a deeper state is one the OnePlus Pad 2 Pro's
+            // panel does not come all the way back from, its master DSI
+            // link staying dark.
             let lp = match conn_props.get("LP") {
-                Ok((id, _)) => Some((id, enum_value(&card, id, "ON")?, enum_value(&card, id, "LP2")?)),
+                Ok((id, _)) => {
+                    let run = enum_value(&card, id, "ON")?;
+                    let sleep = enum_value(&card, id, "LP1").or_else(|_| enum_value(&card, id, "LP2"))?;
+                    Some((id, run, sleep))
+                }
                 Err(_) => None,
             };
             let conn = conn.handle();
@@ -742,6 +752,7 @@ pub mod kms {
                 active,
                 mode_id,
                 preferred: first,
+
                 fastest,
                 spr,
                 conn,
@@ -781,16 +792,7 @@ pub mod kms {
             if self.power != Power::On {
                 return Ok(());
             }
-            // A panel with no low-power mode of its own is left running,
-            // with only its backlight off, rather than have its CRTC
-            // stopped: a driver that puts such a panel into its own
-            // low-power state when the CRTC stops may not bring all of it
-            // back. The OnePlus Pad 2 Pro's panel has two DSI links, one
-            // for each half of the screen, and coming back from that state
-            // the half the master drives stays dark, which no frame drawn
-            // over it reaches. A recovery that gives up a little power is
-            // better than one whose screen half works.
-            let Some((id, _, rest)) = self.lp else { return Ok(()) };
+            let Some((id, _, rest)) = self.lp else { return self.turn_off() };
             self.settle()?;
             let mut req = atomic::AtomicModeReq::new();
             req.add_property(self.conn, id, property::Value::UnsignedRange(rest));
@@ -874,18 +876,6 @@ pub mod kms {
             }
             let order = self.order;
             self.settle()?;
-            // A display turned off comes back in the panel's preferred mode,
-            // and its driver wants that mode given to a CRTC that is not
-            // running: asked for in the same commit that starts the CRTC
-            // again, msm_drm reads the whole commit as invalid and returns
-            // EINVAL, and the frame never goes up. So the mode is given
-            // first, with the CRTC still stopped, and the frame then starts
-            // it.
-            if self.power == Power::Off {
-                let mut setup = atomic::AtomicModeReq::new();
-                setup.add_property(self.crtc, self.mode_id, self.preferred);
-                self.card.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, setup).context("give the panel its mode back")?;
-            }
             let buf = &self.bufs[self.back];
             let pitch = buffer::Buffer::pitch(&buf.db) as usize;
             let row = self.w as usize * 4;
@@ -919,16 +909,9 @@ pub mod kms {
             }
             if self.power == Power::Off {
                 req.add_property(self.crtc, self.active, property::Value::Boolean(true));
-                // The sub-pixel rendering is the display processor's from
-                // the moment the CRTC runs, and a CRTC that is not running
-                // does not take it: given to a stopped one, it is dropped,
-                // and each layer mixer then shows the frame's red sub-pixels
-                // as its blue, which a screen split across two mixers shows
-                // as one half gone. So it travels with the frame that starts
-                // the CRTC.
-                if let Some((id, value)) = self.spr {
-                    req.add_property(self.crtc, id, value);
-                }
+                // The panel's two DSI links are set up again with its mode,
+                // which is why the mode comes back with the frame.
+                req.add_property(self.crtc, self.mode_id, self.preferred);
                 flags |= AtomicCommitFlags::ALLOW_MODESET;
             }
             self.card.atomic_commit(flags, req).context(if self.power == Power::On { "flip" } else { "turn the display on" })?;

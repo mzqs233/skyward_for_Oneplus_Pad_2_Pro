@@ -94,6 +94,12 @@ impl App {
     /// now, then the panel goes off. A finger on the glass lets go of what
     /// it held, and the page stops where it is.
     pub(super) fn sleep(&mut self, now: u64) {
+        // A panel kept lit is never sent to sleep, by the screen-off time
+        // or by the power key: its backlight going out is what puts it into
+        // the low-power state its driver cannot bring all of it back from.
+        if self.keep_lit {
+            return;
+        }
         self.darkening = self.panel(now);
         self.curtain.set(false, now);
         self.display_on = false;

@@ -1786,14 +1786,13 @@ impl<'a> Pages<'a> {
             self.rested_at = None;
         } else if self.surface.is_on() {
             // With the backlight off, the panel rests, and the touch
-            // controller following it stops drawing power.
+            // controller following it stops drawing power. It is left
+            // resting rather than stopped outright: a stopped CRTC has to
+            // be started again with the panel's mode, which msm_drm reads
+            // as an invalid commit on a screen whose two DSI links are set
+            // up with it, and a CRTC started without it leaves the half
+            // the master link drives dark.
             self.surface.rest()?;
-            self.rested_at = Some(Instant::now());
-        } else if self.rested_at.is_some_and(|at| at.elapsed() >= REST) {
-            // Rested long enough, the display goes off: the panel and the
-            // display processor feeding it stop drawing power.
-            self.surface.turn_off()?;
-            self.rested_at = None;
         }
         Ok((panel.is_some(), shown))
     }

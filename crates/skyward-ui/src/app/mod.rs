@@ -1492,7 +1492,9 @@ impl App {
             fx.extend(self.held_entry(i));
         }
         let active = *self.active.get_or_insert(now);
-        if let (true, Some(after)) = (self.display_on, SCREEN_OFF[self.state.screen_off]) {
+        if let (true, Some(after)) = (self.display_on, SCREEN_OFF[self.state.screen_off])
+            && !self.keep_lit
+        {
             let idle = now.saturating_sub(active);
             if idle >= after {
                 self.sleep(now);
