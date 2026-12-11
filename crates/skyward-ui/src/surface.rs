@@ -485,8 +485,11 @@ pub mod kms {
         /// A frame was committed whose flip has not come yet.
         flipping: bool,
         /// The planes showing the buffer, one per layer mixer, with their
-        /// FB_ID properties.
-        planes: Vec<(plane::Handle, property::Handle)>,
+        /// FB_ID and CRTC_ID properties: a plane that a stopped CRTC leaves
+        /// unbound has to be given back to it with the frame that starts it
+        /// again, as giving the frame alone leaves that strip of the screen
+        /// with nothing on it.
+        planes: Vec<(plane::Handle, property::Handle, property::Handle)>,
         /// The CRTC driving the panel, with its ACTIVE and MODE_ID
         /// properties.
         crtc: drm::control::crtc::Handle,
@@ -694,8 +697,9 @@ pub mod kms {
             for (i, (plane, _, props, _)) in candidates.iter().enumerate() {
                 let x = strip * i as u32;
                 let fb_prop = props.handle("FB_ID")?;
+                let crtc_prop = props.handle("CRTC_ID")?;
                 req.add_property(*plane, fb_prop, property::Value::Framebuffer(Some(bufs[0].fb)));
-                req.add_property(*plane, props.handle("CRTC_ID")?, property::Value::CRTC(Some(crtc)));
+                req.add_property(*plane, crtc_prop, property::Value::CRTC(Some(crtc)));
                 req.add_property(*plane, props.handle("SRC_X")?, property::Value::UnsignedRange((x as u64) << 16));
                 req.add_property(*plane, props.handle("SRC_Y")?, property::Value::UnsignedRange(0));
                 req.add_property(*plane, props.handle("SRC_W")?, property::Value::UnsignedRange((strip as u64) << 16));
@@ -704,7 +708,7 @@ pub mod kms {
                 req.add_property(*plane, props.handle("CRTC_Y")?, property::Value::SignedRange(0));
                 req.add_property(*plane, props.handle("CRTC_W")?, property::Value::UnsignedRange(strip as u64));
                 req.add_property(*plane, props.handle("CRTC_H")?, property::Value::UnsignedRange(h as u64));
-                planes.push((*plane, fb_prop));
+                planes.push((*plane, fb_prop, crtc_prop));
             }
             // The panel comes up in its preferred mode, then switches to the
             // fastest, as `to_fastest` says why.
@@ -777,7 +781,16 @@ pub mod kms {
             if self.power != Power::On {
                 return Ok(());
             }
-            let Some((id, _, rest)) = self.lp else { return self.turn_off() };
+            // A panel with no low-power mode of its own is left running,
+            // with only its backlight off, rather than have its CRTC
+            // stopped: a driver that puts such a panel into its own
+            // low-power state when the CRTC stops may not bring all of it
+            // back. The OnePlus Pad 2 Pro's panel has two DSI links, one
+            // for each half of the screen, and coming back from that state
+            // the half the master drives stays dark, which no frame drawn
+            // over it reaches. A recovery that gives up a little power is
+            // better than one whose screen half works.
+            let Some((id, _, rest)) = self.lp else { return Ok(()) };
             self.settle()?;
             let mut req = atomic::AtomicModeReq::new();
             req.add_property(self.conn, id, property::Value::UnsignedRange(rest));
@@ -871,9 +884,6 @@ pub mod kms {
             if self.power == Power::Off {
                 let mut setup = atomic::AtomicModeReq::new();
                 setup.add_property(self.crtc, self.mode_id, self.preferred);
-                if let Some((id, value)) = self.spr {
-                    setup.add_property(self.crtc, id, value);
-                }
                 self.card.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, setup).context("give the panel its mode back")?;
             }
             let buf = &self.bufs[self.back];
@@ -893,8 +903,11 @@ pub mod kms {
                 }
             }
             let mut req = atomic::AtomicModeReq::new();
-            for &(plane, fb_prop) in &self.planes {
+            for &(plane, fb_prop, crtc_prop) in &self.planes {
                 req.add_property(plane, fb_prop, property::Value::Framebuffer(Some(buf.fb)));
+                if self.power == Power::Off {
+                    req.add_property(plane, crtc_prop, property::Value::CRTC(Some(self.crtc)));
+                }
             }
             let mut flags = AtomicCommitFlags::NONBLOCK | AtomicCommitFlags::PAGE_FLIP_EVENT;
             if self.power != Power::On {
@@ -906,6 +919,16 @@ pub mod kms {
             }
             if self.power == Power::Off {
                 req.add_property(self.crtc, self.active, property::Value::Boolean(true));
+                // The sub-pixel rendering is the display processor's from
+                // the moment the CRTC runs, and a CRTC that is not running
+                // does not take it: given to a stopped one, it is dropped,
+                // and each layer mixer then shows the frame's red sub-pixels
+                // as its blue, which a screen split across two mixers shows
+                // as one half gone. So it travels with the frame that starts
+                // the CRTC.
+                if let Some((id, value)) = self.spr {
+                    req.add_property(self.crtc, id, value);
+                }
                 flags |= AtomicCommitFlags::ALLOW_MODESET;
             }
             self.card.atomic_commit(flags, req).context(if self.power == Power::On { "flip" } else { "turn the display on" })?;
