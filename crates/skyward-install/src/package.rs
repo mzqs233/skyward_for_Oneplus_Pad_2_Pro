@@ -47,7 +47,10 @@ pub struct Update {
 impl Update {
     /// The version the package installs, as its build names it.
     pub fn version(&self) -> Option<&str> {
-        self.metadata.get("post-build-incremental")
+        self.metadata
+            .get("version_name_show")
+            .or_else(|| self.metadata.get("version_name"))
+            .or_else(|| self.metadata.get("post-build-incremental"))
     }
 
     /// Whether the system it installs needs all user data erased before it
@@ -327,5 +330,16 @@ METADATA_SIZE=1024
         let text = Image { kind: image::ImageKind::Other, layout: image::Layout::whole(14) };
         assert_eq!(identify(Cursor::new(b"just some text".to_vec())).unwrap(), Package::Image(text), "no zip, and nothing an image is known by");
         assert_eq!(identify(Cursor::new(Vec::new())).unwrap(), Package::Image(Image { kind: image::ImageKind::Other, layout: image::Layout::whole(0) }));
+    }
+
+    #[test]
+    fn oplus_update_prefers_display_version_name() {
+        let oplus_meta = format!(
+            "{METADATA_TEXT}version_name=OPD2413_17.0.1.200(CN01)\nversion_name_show=OPD2413_17.0.1.200(CN01)\n"
+        );
+        let u = update_with(&oplus_meta, PROPERTIES_TEXT);
+        assert_eq!(u.version(), Some("OPD2413_17.0.1.200(CN01)"));
+        let standard = update_with(METADATA_TEXT, PROPERTIES_TEXT);
+        assert_eq!(standard.version(), Some("OS3.0.306.0.WMACNXM"));
     }
 }

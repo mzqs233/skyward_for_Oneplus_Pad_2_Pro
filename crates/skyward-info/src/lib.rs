@@ -212,6 +212,55 @@ pub const REPORTED_PROPS: [&str; 31] = [
 /// are exported besides.
 const SERVICES: &str = "init.svc.";
 
+/// Whether `name` is a generic single-system-image (SSI) placeholder reported
+/// by `ro.product.device` inside vendor/OPLUS recovery ramdisks.
+fn is_generic_ssi(name: &str) -> bool {
+    matches!(name, "ossi" | "qssi" | "essi" | "mssi")
+}
+
+/// Resolve the real hardware codename from runtime recovery props, installed
+/// system props, and `/skyward/device.toml`, skipping generic SSI names.
+pub fn resolve_device_codename(
+    runtime_device: Option<&str>,
+    installed: Option<&HashMap<String, String>>,
+    config_codename: Option<&str>,
+) -> Option<String> {
+    if let Some(dev) = runtime_device.map(str::trim).filter(|s| !s.is_empty())
+        && !is_generic_ssi(dev)
+    {
+        return Some(dev.to_string());
+    }
+    if let Some(props) = installed {
+        for key in ["ro.product.device", "ro.product.odm.device", "ro.product.vendor.device"] {
+            if let Some(dev) = props.get(key).map(|s| s.trim()).filter(|s| !s.is_empty())
+                && !is_generic_ssi(dev)
+            {
+                return Some(dev.to_string());
+            }
+        }
+    }
+    if let Some(code) = config_codename.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(code.to_string());
+    }
+    runtime_device.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// Return the device codename for OTA/wipe-package checks and ADB banners,
+/// falling back past generic SSI placeholders like `ossi` to installed props
+/// or `/skyward/device.toml`.
+pub fn device_codename(installed: Option<&HashMap<String, String>>) -> Option<String> {
+    let runtime = prop("ro.product.device");
+    let need_config = runtime.as_deref().map(str::trim).is_none_or(|s| s.is_empty() || is_generic_ssi(s));
+    let config_code = if need_config {
+        DeviceConfig::load(Path::new("/").join(skyward_config::ramdisk::CONFIG))
+            .ok()
+            .map(|c| c.device.codename)
+    } else {
+        None
+    };
+    resolve_device_codename(runtime.as_deref(), installed, config_code.as_deref())
+}
+
 /// The properties exported with the logs as the phone has them set, in the
 /// order of their names.
 pub fn reported_props() -> Vec<(String, String)> {
@@ -805,5 +854,18 @@ mod tests {
         assert!(!said_online(Err(Error::from(ErrorKind::WouldBlock))).unwrap(), "Qualcomm's USB-C connector early in a boot");
         assert!(!said_online(Err(Error::from(ErrorKind::NotFound))).unwrap(), "a supply without the file");
         assert!(said_online(Err(Error::from(ErrorKind::PermissionDenied))).is_err(), "anything else is an error");
+    }
+
+    #[test]
+    fn device_codename_skips_generic_ssi_placeholders() {
+        assert_eq!(resolve_device_codename(Some("ishtar"), None, Some("other")).as_deref(), Some("ishtar"));
+
+        let mut installed = HashMap::new();
+        installed.insert("ro.product.device".into(), "ossi".into());
+        installed.insert("ro.product.odm.device".into(), "OP615EL1".into());
+        assert_eq!(resolve_device_codename(Some("ossi"), Some(&installed), Some("fallback")).as_deref(), Some("OP615EL1"));
+
+        assert_eq!(resolve_device_codename(Some("ossi"), None, Some("OP615EL1")).as_deref(), Some("OP615EL1"));
+        assert_eq!(resolve_device_codename(Some("ossi"), None, None).as_deref(), Some("ossi"));
     }
 }

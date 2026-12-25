@@ -132,7 +132,7 @@ fn disable(package_size: u64, tell: &mut dyn FnMut(Event)) -> Result<(), Stop> {
     let read = (|| -> Result<Wipe> {
         let bytes = bcb::wipe_package(&bcb::misc(), package_size)?;
         let phone = Phone {
-            device: prop("ro.product.device").context("ro.product.device is unset")?,
+            device: skyward_info::device_codename(None).context("ro.product.device is unset")?,
             serial: prop("ro.serialno").unwrap_or_default(),
             installed: None,
         };

@@ -670,7 +670,7 @@ fn phone(slot: Slot) -> Result<Phone> {
         _ => None,
     };
     Ok(Phone {
-        device: prop("ro.product.device").context("ro.product.device is unset")?,
+        device: skyward_info::device_codename(Some(&props)).context("ro.product.device is unset")?,
         serial: prop("ro.serialno").unwrap_or_default(),
         installed,
     })
@@ -1197,7 +1197,8 @@ fn clean_up(before: &[(i32, PathBuf)], mapped: &SlotMaps) -> Result<()> {
 /// What the phone tells the computer it is.
 fn banner(mode: &str) -> Vec<u8> {
     let p = |name| prop(name).unwrap_or_default();
-    adb::banner(mode, &p("ro.product.name"), &p("ro.product.model"), &p("ro.product.device"))
+    let device = skyward_info::device_codename(None).unwrap_or_else(|| p("ro.product.device"));
+    adb::banner(mode, &p("ro.product.name"), &p("ro.product.model"), &device)
 }
 
 fn failed(e: anyhow::Error) -> Outcome {
