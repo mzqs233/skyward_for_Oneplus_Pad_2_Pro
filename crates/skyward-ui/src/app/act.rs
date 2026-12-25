@@ -737,6 +737,69 @@ impl App {
                 }
             }
             Action::KsuDisableAllModules => return vec![Effect::KsuDisableAllModules],
+            Action::PickDsuSlot(i) => {
+                if let Some(Ok(ov)) = &self.state.dsu
+                    && let Some(slot) = ov.slots.get(i)
+                {
+                    self.state.dsu_slot = Some(slot.name.clone());
+                    self.state.dsu_mode = None;
+                    self.state.dsu_ask = None;
+                    self.state.confirm = 0.0;
+                    self.refresh();
+                }
+            }
+            Action::PickDsuMode(mode) => {
+                self.state.dsu_mode = Some(mode);
+                self.state.dsu_ask = None;
+                self.state.confirm = 0.0;
+                self.refresh();
+            }
+            Action::AskDsuWipeUserdata => {
+                let accessible = self.state.selected_dsu_slot().is_some_and(|s| s.data_accessible);
+                if !accessible {
+                    self.open(Screen::Decrypt);
+                    return self.arrive_at(Screen::Decrypt);
+                }
+                self.state.dsu_ask = match self.state.dsu_ask {
+                    Some(DsuAsk::WipeUserdata) => None,
+                    _ => Some(DsuAsk::WipeUserdata),
+                };
+                self.state.dsu_mode = None;
+                self.state.dsu_resize_pick = None;
+                self.state.confirm = 0.0;
+                self.refresh();
+            }
+            Action::AskDsuResize => {
+                let accessible = self.state.selected_dsu_slot().is_some_and(|s| s.data_accessible);
+                if !accessible {
+                    self.open(Screen::Decrypt);
+                    return self.arrive_at(Screen::Decrypt);
+                }
+                self.state.dsu_ask = match self.state.dsu_ask {
+                    Some(DsuAsk::Resize) => None,
+                    _ => Some(DsuAsk::Resize),
+                };
+                self.state.dsu_mode = None;
+                self.state.dsu_resize_pick = None;
+                self.state.confirm = 0.0;
+                self.refresh();
+            }
+            Action::PickDsuResize(bytes) => {
+                self.state.dsu_resize_pick = Some(bytes);
+                self.state.confirm = 0.0;
+                self.refresh();
+            }
+            Action::AskDsuRemove => {
+                self.state.dsu_ask = match self.state.dsu_ask {
+                    Some(DsuAsk::Remove) => None,
+                    _ => Some(DsuAsk::Remove),
+                };
+                self.state.dsu_mode = None;
+                self.state.dsu_resize_pick = None;
+                self.state.confirm = 0.0;
+                self.refresh();
+            }
+            Action::ReadDsu => return vec![Effect::ReadDsu],
             Action::Unavailable(text) => self.say(text, now),
         }
         Vec::new()
@@ -1098,6 +1161,55 @@ impl App {
                 if let Some(id) = self.state.ksu_module.clone() {
                     self.state.asking_delete = false;
                     fx.push(Effect::KsuDeleteModule(id));
+                }
+            }
+            Confirm::DsuApplyMode => {
+                if let (Some(slot), Some(mode)) = (self.state.selected_dsu_slot(), self.state.dsu_mode)
+                    && (mode != self.state.current_dsu_mode(slot)
+                        || (mode != DsuBootMode::Stock && !slot.active))
+                {
+                    let slot = slot.name.clone();
+                    fx.push(Effect::DsuApplyMode { slot, mode });
+                }
+            }
+            Confirm::DsuWipeUserdata => {
+                if let Some(slot) = self.state.selected_dsu_slot()
+                    && slot.data_accessible
+                {
+                    let slot = slot.name.clone();
+                    self.state.dsu_ask = None;
+                    fx.push(Effect::DsuWipeUserdata(slot));
+                }
+            }
+            Confirm::DsuResizeUserdata => {
+                if self.state.dsu_resize_job.is_none()
+                    && let Some(slot) = self.state.selected_dsu_slot()
+                    && slot.data_accessible
+                    && let Some(bytes) = self.state.dsu_resize_pick
+                    && bytes != slot.userdata_bytes
+                {
+                    let slot = slot.name.clone();
+                    self.state.dsu_ask = None;
+                    self.state.dsu_resize_pick = None;
+                    self.state.dsu_resize_job = Some(DsuResizeJob { target_bytes: bytes, done: 0, total: bytes });
+                    self.refresh();
+                    fx.push(Effect::DsuResizeUserdata { slot, bytes });
+                }
+            }
+            Confirm::DsuMarkWipe => {
+                if let Some(slot) = self.state.selected_dsu_slot() {
+                    let slot = slot.name.clone();
+                    self.state.dsu_ask = None;
+                    fx.push(Effect::DsuMarkWipe(slot));
+                }
+            }
+            Confirm::DsuDeleteNow => {
+                if let Some(slot) = self.state.selected_dsu_slot()
+                    && slot.data_accessible
+                {
+                    let slot = slot.name.clone();
+                    self.state.dsu_ask = None;
+                    fx.push(Effect::DsuDeleteSlot(slot));
                 }
             }
         }

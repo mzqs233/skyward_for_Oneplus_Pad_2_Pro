@@ -1,5 +1,5 @@
 use crate::app::{
-    Action, BackupAt, BackupEnd, BackupField, BackupJob, Check, ClashChoice, Confirm, Damage, Data, Dock, DownloadEnd, EraseStop, Field, FileKind,
+    Action, BackupAt, BackupEnd, BackupField, BackupJob, Check, ClashChoice, Confirm, Damage, Data, Dock, DownloadEnd, DsuAsk, EraseStop, Field, FileKind,
     FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, Install, JobEnd, Keep, Keys, KsuCheck, KsuEnd, KsuStage,
     LeftOut, LeftOutWhy, Log, Menu, Missing, Part, Pick, Place, Region, Rows,
     Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
@@ -19,6 +19,7 @@ use crate::texts;
 use crate::theme::Theme;
 use crate::icons::{self, Icon};
 use crate::widgets::{self, Caption, Detail, DockButton, Fact, Outline, Row, Spec, SystemCard, SystemMark, Tone, Trail};
+use skyward_dsu::{DsuBootMode, DsuStatus};
 use skyward_info::{DeviceInfo, VERSION};
 use skyward_install::{Outcome, Place as FlashPlace, Reflash, Refusal, Stage};
 use skyward_ksu::BootState;
@@ -122,6 +123,7 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::WlanAdd => wlan_add(cx),
         Screen::KernelSu => ksu(cx),
         Screen::KernelSuModule => ksu_module(cx),
+        Screen::Dsu => dsu(cx),
     }
 }
 
@@ -162,6 +164,11 @@ pub fn confirm_label(which: Confirm, s: &State) -> (&'static str, bool) {
         Confirm::KsuPatch => (confirm::KSU_PATCH, false),
         Confirm::KsuRestore => (confirm::KSU_RESTORE, true),
         Confirm::DeleteKsuModule => (confirm::DELETE_MODULE, true),
+        Confirm::DsuApplyMode => (confirm::DSU_APPLY, false),
+        Confirm::DsuWipeUserdata => (confirm::DSU_WIPE_USERDATA, true),
+        Confirm::DsuResizeUserdata => (confirm::DSU_RESIZE, true),
+        Confirm::DsuMarkWipe => (confirm::DSU_MARK_WIPE, true),
+        Confirm::DsuDeleteNow => (confirm::DSU_DELETE, true),
     };
     (s.lang.pick(label), danger)
 }
@@ -313,11 +320,15 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
         out.extend(hits(&first.rows, &opens));
         y = first.bottom + t.m.card_gap;
     }
-    let tool_screens = [Screen::Install, Screen::Backup, Screen::Restore, Screen::Mount, Screen::KernelSu, Screen::Decrypt];
+    let tool_screens = [Screen::Install, Screen::Backup, Screen::Restore, Screen::Mount, Screen::KernelSu, Screen::Dsu, Screen::Decrypt];
     let tools_active = active.and_then(|a| tool_screens.iter().position(|&s| s == a));
     let mut ksu_row = Row::new(l.pick(texts::page::KERNELSU)).icon(GREEN, Icon::Shield);
     if let Some(status) = ksu_status_value(cx) {
         ksu_row = ksu_row.trail(Trail::Value(status));
+    }
+    let mut dsu_row = Row::new(l.pick(texts::page::DSU)).icon(ORANGE, Icon::Layers);
+    if let Some(status) = dsu_status_value(cx) {
+        dsu_row = dsu_row.trail(Trail::Value(status));
     }
     let tools = widgets::list_active(&mut c, t, f, y, &[
         Row::new(l.pick(texts::page::INSTALL)).icon(GREEN, Icon::Install),
@@ -325,6 +336,7 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
         Row::new(l.pick(texts::page::RESTORE)).icon(PURPLE, Icon::Restore),
         Row::new(l.pick(texts::page::MOUNT)).icon(SLATE, Icon::Mount),
         ksu_row,
+        dsu_row,
         Row::new(l.pick(texts::page::DECRYPT)).icon(BLUE, Icon::Lock).trail(Trail::Value(fmt::data(l, &cx.state.data))),
     ], tools_active);
     out.extend(hits(&tools.rows, &tool_screens.map(Action::Open)));
@@ -381,6 +393,238 @@ fn ksu_status_value(cx: &Ctx) -> Option<&'static str> {
         Ok(BootState::Magisk) => Some(l.pick(texts::ksu::STATUS_MAGISK)),
         Err(_) => None,
     }
+}
+
+fn dsu_status_value(cx: &Ctx) -> Option<&'static str> {
+    let l = cx.state.lang;
+    let ov = cx.state.dsu.as_ref()?.as_ref().ok()?;
+    let active = ov.slots.iter().find(|s| s.active)?;
+    Some(match active.status {
+        DsuStatus::EnabledSticky => l.pick(texts::dsu::STATUS_STICKY),
+        DsuStatus::EnabledOneShot => l.pick(texts::dsu::STATUS_ONESHOT),
+        DsuStatus::PendingWipe => l.pick(texts::dsu::STATUS_PENDING_WIPE),
+        DsuStatus::BootAttempts { .. } => l.pick(texts::dsu::STATUS_BOOT_FAILED),
+        DsuStatus::Disabled | DsuStatus::Unknown(_) => l.pick(texts::dsu::STATUS_DISABLED),
+    })
+}
+
+fn dsu_status_label(l: Lang, status: &DsuStatus) -> String {
+    match status {
+        DsuStatus::EnabledSticky => l.pick(texts::dsu::STATUS_STICKY).to_string(),
+        DsuStatus::EnabledOneShot => l.pick(texts::dsu::STATUS_ONESHOT).to_string(),
+        DsuStatus::Disabled => l.pick(texts::dsu::STATUS_DISABLED).to_string(),
+        DsuStatus::PendingWipe => l.pick(texts::dsu::STATUS_PENDING_WIPE).to_string(),
+        DsuStatus::BootAttempts { count, one_shot } => {
+            if *one_shot {
+                format!("{} ({count})", l.pick(texts::dsu::STATUS_ONESHOT))
+            } else {
+                format!("{} ({count})", l.pick(texts::dsu::STATUS_BOOT_FAILED))
+            }
+        }
+        DsuStatus::Unknown(s) if s.is_empty() => l.pick(texts::common::UNREADABLE).to_string(),
+        DsuStatus::Unknown(s) => s.clone(),
+    }
+}
+
+/// Android DSU (Dynamic System Updates) slot inspection, boot-mode switching,
+/// userdata wiping, and removal.
+pub fn dsu(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let top = t.m.content_top;
+    let gap = t.m.card_gap;
+
+    let ov = match &s.dsu {
+        None => {
+            let y = widgets::section_first(&mut c, t, f, top, l.pick(texts::dsu::STATUS_SECTION));
+            let y = widgets::info_card(&mut c, t, f, y, &[(l.pick(texts::dsu::NEXT_BOOT), String::from("..."))]);
+            return Frame::new(t, fit(c, t, y), out, l.pick(texts::page::DSU), top);
+        }
+        Some(Err(why)) => {
+            let y = widgets::section_first(&mut c, t, f, top, l.pick(texts::dsu::STATUS_SECTION));
+            let y = widgets::info_card(&mut c, t, f, y, &[(l.pick(texts::common::UNREADABLE), why.clone())]);
+            let refresh = widgets::list(&mut c, t, f, y + gap, &[Row::new(l.pick(texts::dsu::REFRESH)).trail(Trail::None)]);
+            out.extend(hits(&refresh.rows, &[Action::ReadDsu]));
+            return Frame::new(t, fit(c, t, refresh.bottom), out, l.pick(texts::page::DSU), top);
+        }
+        Some(Ok(ov)) => ov,
+    };
+
+    if ov.slots.is_empty() {
+        let y = widgets::section_first(&mut c, t, f, top, l.pick(texts::dsu::STATUS_SECTION));
+        let y = widgets::info_card(&mut c, t, f, y, &[(l.pick(texts::dsu::NEXT_BOOT), l.pick(texts::dsu::NONE_INSTALLED).to_string())]);
+        let y = widgets::footnote(&mut c, t, f, y, l.pick(texts::dsu::NONE_NOTE));
+        let refresh = widgets::list(&mut c, t, f, y + gap, &[Row::new(l.pick(texts::dsu::REFRESH)).trail(Trail::None)]);
+        out.extend(hits(&refresh.rows, &[Action::ReadDsu]));
+        return Frame::new(t, fit(c, t, refresh.bottom), out, l.pick(texts::page::DSU), top);
+    }
+
+    let slot = s.selected_dsu_slot().expect("non-empty DSU overview has a selected slot");
+    let mut y = widgets::section_first(&mut c, t, f, top, l.pick(texts::dsu::STATUS_SECTION));
+    let next_boot = dsu_status_label(l, &slot.status);
+    let space = if slot.total_bytes > 0 {
+        fmt::bytes(slot.total_bytes)
+    } else {
+        l.pick(texts::common::UNREADABLE).to_string()
+    };
+    let mut facts = vec![
+        (l.pick(texts::dsu::NEXT_BOOT), next_boot),
+        (l.pick(texts::dsu::ACTIVE_SLOT), ov.active_slot.clone().unwrap_or_else(|| String::from("-"))),
+        (l.pick(texts::dsu::SPACE_USED), space),
+    ];
+    if let Some(dir) = &slot.install_dir {
+        facts.push((l.pick(texts::dsu::INSTALL_PATH), dir.clone()));
+    }
+    y = widgets::info_card(&mut c, t, f, y, &facts);
+
+    if ov.slots.len() > 1 {
+        y = widgets::section(&mut c, t, f, y, l.pick(texts::dsu::SLOTS_SECTION));
+        let slot_subs: Vec<String> = ov
+            .slots
+            .iter()
+            .map(|entry| {
+                if entry.active {
+                    dsu_status_label(l, &entry.status)
+                } else {
+                    fmt::bytes(entry.total_bytes)
+                }
+            })
+            .collect();
+        let slot_rows: Vec<Row> = ov
+            .slots
+            .iter()
+            .zip(&slot_subs)
+            .map(|(entry, sub)| Row::new(entry.name.as_str()).subtitle(sub.as_str()).trail(Trail::Check(entry.name == slot.name)))
+            .collect();
+        let slot_list = widgets::list(&mut c, t, f, y, &slot_rows);
+        let actions: Vec<Action> = (0..ov.slots.len()).map(Action::PickDsuSlot).collect();
+        out.extend(hits(&slot_list.rows, &actions));
+        y = slot_list.bottom;
+    }
+
+    if !slot.partitions.is_empty() {
+        y = widgets::section(&mut c, t, f, y, l.pick(texts::dsu::PARTITIONS_SECTION));
+        let part_facts: Vec<(&str, String)> = slot.partitions.iter().map(|p| (p.name.as_str(), fmt::bytes(p.bytes))).collect();
+        y = widgets::info_card(&mut c, t, f, y, &part_facts);
+    }
+
+    y = widgets::section(&mut c, t, f, y, l.pick(texts::dsu::BOOT_MODE_SECTION));
+    let current_mode = s.current_dsu_mode(slot);
+    let shown_mode = s.dsu_mode.unwrap_or(current_mode);
+    let modes = [DsuBootMode::Stock, DsuBootMode::OneShot, DsuBootMode::Sticky];
+    let mode_rows = [
+        Row::new(l.pick(texts::dsu::MODE_STOCK))
+            .subtitle(l.pick(texts::dsu::MODE_STOCK_SUB))
+            .trail(Trail::Check(shown_mode == DsuBootMode::Stock)),
+        Row::new(l.pick(texts::dsu::MODE_ONESHOT))
+            .subtitle(l.pick(texts::dsu::MODE_ONESHOT_SUB))
+            .trail(Trail::Check(shown_mode == DsuBootMode::OneShot)),
+        Row::new(l.pick(texts::dsu::MODE_STICKY))
+            .subtitle(l.pick(texts::dsu::MODE_STICKY_SUB))
+            .trail(Trail::Check(shown_mode == DsuBootMode::Sticky)),
+    ];
+    let mode_list = widgets::list(&mut c, t, f, y, &mode_rows);
+    out.extend(hits(&mode_list.rows, &modes.map(Action::PickDsuMode)));
+    y = mode_list.bottom;
+    let mode_changed = s.dsu_mode.is_some_and(|m| m != current_mode || (m != DsuBootMode::Stock && !slot.active));
+    if mode_changed {
+        let (label, danger) = confirm_label(Confirm::DsuApplyMode, s);
+        let track = widgets::confirm(&mut c, t, f, y + t.m.dp(16.0), label, danger, s.confirm);
+        out.push(Hit { rect: track, action: Action::Confirm(Confirm::DsuApplyMode) });
+        y = track.y + track.h;
+    }
+
+    y = widgets::section(&mut c, t, f, y, l.pick(texts::dsu::MAINTENANCE_SECTION));
+    if let Some(job) = s.dsu_resize_job {
+        let share = if job.total > 0 { Some((job.done as f32 / job.total as f32).clamp(0.0, 1.0)) } else { None };
+        let detail = format!("{} / {}", fmt::bytes(job.done), fmt::bytes(job.total));
+        y = widgets::progress_card(&mut c, t, f, y, l.pick(texts::dsu::RESIZING), &detail, share);
+        y = widgets::footnote(&mut c, t, f, y, l.pick(texts::systems::KEEP_POWER));
+        return Frame::new(t, fit(c, t, y), out, l.pick(texts::page::DSU), top);
+    }
+
+    let mut maint_rows = Vec::new();
+    let mut maint_actions = Vec::new();
+    let resize_sub_owned = (slot.has_userdata && slot.data_accessible)
+        .then(|| fmt::dsu_resize_sub(l, slot.userdata_bytes, slot.data_free_bytes));
+    if slot.has_userdata {
+        let mut resize_row = Row::new(l.pick(texts::dsu::RESIZE_USERDATA)).trail(Trail::None);
+        if !slot.data_accessible {
+            resize_row = resize_row.subtitle(l.pick(texts::dsu::DECRYPT_FOR_RESIZE));
+        } else if let Some(ref sub) = resize_sub_owned {
+            resize_row = resize_row.subtitle(sub.as_str());
+        }
+        maint_rows.push(resize_row);
+        maint_actions.push(Action::AskDsuResize);
+
+        let mut row = Row::new(l.pick(texts::dsu::WIPE_USERDATA)).tint(t.pal.danger).trail(Trail::None);
+        if !slot.data_accessible {
+            row = row.subtitle(l.pick(texts::dsu::DECRYPT_FOR_USERDATA));
+        }
+        maint_rows.push(row);
+        maint_actions.push(Action::AskDsuWipeUserdata);
+    }
+    let remove_row = Row::new(l.pick(if slot.data_accessible { texts::dsu::DELETE_NOW } else { texts::dsu::MARK_WIPE }))
+        .tint(t.pal.danger)
+        .trail(Trail::None);
+    maint_rows.push(remove_row);
+    maint_actions.push(Action::AskDsuRemove);
+    maint_rows.push(Row::new(l.pick(texts::dsu::REFRESH)).trail(Trail::None));
+    maint_actions.push(Action::ReadDsu);
+    let maint = widgets::list(&mut c, t, f, y, &maint_rows);
+    out.extend(hits(&maint.rows, &maint_actions));
+    y = maint.bottom;
+
+    match s.dsu_ask {
+        Some(DsuAsk::Resize) if slot.has_userdata && slot.data_accessible => {
+            let options = s.dsu_resize_options(slot);
+            if options.is_empty() {
+                y = widgets::footnote(&mut c, t, f, y, l.pick(texts::dsu::RESIZE_NO_ROOM));
+            } else {
+                let labels: Vec<String> = options.iter().map(|&sz| format!("{} GiB", sz >> 30)).collect();
+                let picked = s.dsu_resize_pick.unwrap_or(slot.userdata_bytes);
+                let opt_rows: Vec<Row> = options
+                    .iter()
+                    .zip(&labels)
+                    .map(|(&sz, label)| Row::new(label.as_str()).trail(Trail::Check(sz == picked)))
+                    .collect();
+                let opt_list = widgets::list(&mut c, t, f, y + gap, &opt_rows);
+                let opt_actions: Vec<Action> = options.iter().map(|&sz| Action::PickDsuResize(sz)).collect();
+                out.extend(hits(&opt_list.rows, &opt_actions));
+                y = opt_list.bottom;
+                y = widgets::footnote(&mut c, t, f, y, l.pick(texts::dsu::RESIZE_WARNING));
+                if s.dsu_resize_pick.is_some_and(|sz| sz != slot.userdata_bytes) {
+                    let (label, danger) = confirm_label(Confirm::DsuResizeUserdata, s);
+                    let track = widgets::confirm(&mut c, t, f, y + t.m.dp(16.0), label, danger, s.confirm);
+                    out.push(Hit { rect: track, action: Action::Confirm(Confirm::DsuResizeUserdata) });
+                    y = track.y + track.h;
+                }
+            }
+        }
+        Some(DsuAsk::WipeUserdata) if slot.has_userdata && slot.data_accessible => {
+            y = widgets::footnote(&mut c, t, f, y, l.pick(texts::dsu::WIPE_USERDATA_WARNING));
+            let (label, danger) = confirm_label(Confirm::DsuWipeUserdata, s);
+            let track = widgets::confirm(&mut c, t, f, y + t.m.dp(16.0), label, danger, s.confirm);
+            out.push(Hit { rect: track, action: Action::Confirm(Confirm::DsuWipeUserdata) });
+            y = track.y + track.h;
+        }
+        Some(DsuAsk::Remove) => {
+            let (warn, which) = if slot.data_accessible {
+                (texts::dsu::DELETE_NOW_WARNING, Confirm::DsuDeleteNow)
+            } else {
+                (texts::dsu::MARK_WIPE_WARNING, Confirm::DsuMarkWipe)
+            };
+            y = widgets::footnote(&mut c, t, f, y, l.pick(warn));
+            let (label, danger) = confirm_label(which, s);
+            let track = widgets::confirm(&mut c, t, f, y + t.m.dp(16.0), label, danger, s.confirm);
+            out.push(Hit { rect: track, action: Action::Confirm(which) });
+            y = track.y + track.h;
+        }
+        _ => {}
+    }
+
+    Frame::new(t, fit(c, t, y), out, l.pick(texts::page::DSU), top)
 }
 
 /// Preferences, opening with the stock「显示与亮度」theme previews.

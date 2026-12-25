@@ -1,5 +1,6 @@
 use crate::backup;
 use crate::decrypt::{self, Decryptor};
+use crate::dsu;
 use crate::filework;
 use crate::haptics::Haptics;
 use crate::relabel;
@@ -1404,6 +1405,8 @@ struct Pages<'a> {
     /// Asking GitHub for KernelSU releases and patching/restoring boot/init_boot.
     ksu_checker: Option<ksu::Worker>,
     ksu_worker: Option<ksu::Worker>,
+    /// Reallocating a DSU slot's `userdata_gsi` backing image and `lp_metadata`.
+    dsu_resizer: Option<dsu::ResizeWorker>,
     /// The terminal page's shell, from when the page first asks for one.
     shell: Option<pty::Shell>,
     /// The USB drive plugged in, looked for each second.
@@ -1610,6 +1613,16 @@ impl<'a> Pages<'a> {
                 app.report(&format!("{e:#}"), monotonic_ms());
             }
         }
+        if !fastboot {
+            match dsu::read() {
+                Ok(ov) => app.set_dsu(Ok(ov)),
+                Err(e) => {
+                    let why = format!("{e:#}");
+                    skyward_sys::kmsg(&format!("DSU metadata was not read: {why}"))?;
+                    app.set_dsu(Err(why));
+                }
+            }
+        }
         Ok(Pages {
             cfg,
             programs,
@@ -1670,6 +1683,7 @@ impl<'a> Pages<'a> {
             skyward_updater: None,
             ksu_checker: None,
             ksu_worker: None,
+            dsu_resizer: None,
             shell: None,
             plugged: None,
             seen: None,
@@ -1882,6 +1896,7 @@ impl<'a> Pages<'a> {
         self.updates_told(now)?;
         self.skyward_told(now)?;
         self.ksu_told(now)?;
+        self.dsu_told(now)?;
         self.decrypt_told(now)?;
         self.shell_told()?;
         self.take_in(drive_told, now)?;
@@ -2084,6 +2099,9 @@ impl<'a> Pages<'a> {
         if let Some(w) = &self.ksu_worker {
             fds.push(w.fd());
         }
+        if let Some(r) = &self.dsu_resizer {
+            fds.push(r.fd());
+        }
         if let Some(s) = &self.systems_worker {
             fds.push(s.fd());
         }
@@ -2112,6 +2130,7 @@ impl<'a> Pages<'a> {
             || self.skyward_updater.is_some()
             || self.ksu_checker.is_some()
             || self.ksu_worker.is_some()
+            || self.dsu_resizer.is_some()
             || systems_busy;
         let joining = self.app.state.wlan.as_ref().and_then(|w| w.joined.as_ref()).is_some_and(|j| matches!(j.stage, Joining::Joining | Joining::Addressing));
         let running = match &self.shell {
@@ -2546,6 +2565,7 @@ impl Pages<'_> {
             || self.eraser.is_some()
             || self.backuper.is_some()
             || self.part_worker.is_some()
+            || self.dsu_resizer.is_some()
             || self.systems_worker.as_ref().is_some_and(systems::Worker::busy);
         if metadata_busy {
             return Ok(());
@@ -2725,6 +2745,27 @@ impl Pages<'_> {
         Ok(())
     }
 
+    fn dsu_told(&mut self, now: u64) -> Result<()> {
+        let told = self.dsu_resizer.as_ref().map(dsu::ResizeWorker::events).unwrap_or_default();
+        let mut finished = false;
+        for ev in told {
+            match ev {
+                dsu::ResizeEvent::Progress { done, total } => self.app.dsu_resize_progress(done, total),
+                dsu::ResizeEvent::Ended { overview, outcome } => {
+                    if let Err(ref why) = outcome {
+                        skyward_sys::kmsg(&format!("DSU resize failed: {why}"))?;
+                    }
+                    self.app.dsu_resize_ended(overview, outcome, now);
+                    finished = true;
+                }
+            }
+        }
+        if finished {
+            self.dsu_resizer = None;
+        }
+        Ok(())
+    }
+
     /// How opening the data partition, or a user's own files in it, ended.
     fn decrypt_told(&mut self, now: u64) -> Result<()> {
         let Some(ended) = self.decryptor.as_ref().and_then(Decryptor::ended) else { return Ok(()) };
@@ -2737,6 +2778,7 @@ impl Pages<'_> {
                 self.closed = opening.closed;
                 show_closed(&mut self.app, &self.closed, now)?;
                 follow_system_zone(&mut self.app, kept_time_zone()?.as_deref(), &self.info)?;
+                self.refresh_dsu();
             }
             decrypt::Ended::Opened(Err(why)) => {
                 skyward_sys::kmsg(&format!("the data partition stays closed: {why}"))?;
@@ -2752,6 +2794,7 @@ impl Pages<'_> {
             decrypt::Ended::Unlocked { still: Ok(still), .. } => {
                 self.closed = still;
                 show_closed(&mut self.app, &self.closed, now)?;
+                self.refresh_dsu();
             }
             decrypt::Ended::Unlocked { user, still: Err(decrypt::NotOpened::Refused { how, at }) } => {
                 skyward_sys::kmsg(&format!("what was entered did not open the files of user {user}: {how}"))?;
@@ -3142,6 +3185,47 @@ impl Pages<'_> {
                     Err(e) => self.app.report(&format!("{e:#}"), now),
                 }
             }
+            Effect::ReadDsu => self.refresh_dsu(),
+            Effect::DsuApplyMode { slot, mode } => match dsu::apply_mode(&slot, mode) {
+                Ok(ov) => self.app.dsu_applied(Ok(ov), skyward_ui::fmt::dsu_mode_applied(self.app.state.lang), now),
+                Err(e) => {
+                    let why = format!("{e:#}");
+                    skyward_sys::kmsg(&format!("DSU mode change failed: {why}"))?;
+                    self.app.report(&why, now);
+                    self.refresh_dsu();
+                }
+            },
+            Effect::DsuWipeUserdata(slot) => match dsu::wipe_userdata(&slot) {
+                Ok(ov) => self.app.dsu_applied(Ok(ov), skyward_ui::fmt::dsu_userdata_wiped(self.app.state.lang), now),
+                Err(e) => {
+                    let why = format!("{e:#}");
+                    skyward_sys::kmsg(&format!("DSU userdata wipe failed: {why}"))?;
+                    self.app.report(&why, now);
+                    self.refresh_dsu();
+                }
+            },
+            Effect::DsuResizeUserdata { slot, bytes } => {
+                ensure!(self.dsu_resizer.is_none(), "DSU resize is already running");
+                self.dsu_resizer = Some(dsu::ResizeWorker::start(slot, bytes)?);
+            }
+            Effect::DsuMarkWipe(slot) => match dsu::mark_wipe(&slot) {
+                Ok(ov) => self.app.dsu_applied(Ok(ov), skyward_ui::fmt::dsu_marked_wipe(self.app.state.lang), now),
+                Err(e) => {
+                    let why = format!("{e:#}");
+                    skyward_sys::kmsg(&format!("DSU mark wipe failed: {why}"))?;
+                    self.app.report(&why, now);
+                    self.refresh_dsu();
+                }
+            },
+            Effect::DsuDeleteSlot(slot) => match dsu::delete_slot(&slot) {
+                Ok(ov) => self.app.dsu_applied(Ok(ov), skyward_ui::fmt::dsu_deleted(self.app.state.lang), now),
+                Err(e) => {
+                    let why = format!("{e:#}");
+                    skyward_sys::kmsg(&format!("DSU delete failed: {why}"))?;
+                    self.app.report(&why, now);
+                    self.refresh_dsu();
+                }
+            },
             // Logs that cannot be saved are the page's to report;
             // the recovery carries on.
             Effect::ExportLogs { logs, storage } => {
@@ -3658,6 +3742,15 @@ impl Pages<'_> {
         } else {
             self.app.set_ksu_modules(Ok(Vec::new()));
         }
+    }
+
+    fn refresh_dsu(&mut self) {
+        let res = dsu::read().map_err(|e| {
+            let why = format!("{e:#}");
+            let _ = skyward_sys::kmsg(&format!("DSU metadata was not read: {why}"));
+            why
+        });
+        self.app.set_dsu(res);
     }
 }
 

@@ -40,6 +40,7 @@ skyward-backup = { path = "../skyward-backup" }
 skyward-binder = { path = "../skyward-binder" }
 skyward-bootimg = { path = "../skyward-bootimg" }
 skyward-crypto = { path = "../skyward-crypto" }
+skyward-dsu = { path = "../skyward-dsu" }
 skyward-files = { path = "../skyward-files" }
 skyward-ksu = { path = "../skyward-ksu" }
 zip = { version = "8.6.0", default-features = false }

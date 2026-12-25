@@ -2479,6 +2479,7 @@ dependencies = [
  "skyward-bootimg",
  "skyward-config",
  "skyward-crypto",
+ "skyward-dsu",
  "skyward-files",
  "skyward-info",
  "skyward-install",
@@ -2571,6 +2572,18 @@ dependencies = [
  "sha2 0.10.9",
  "skyward-binder",
  "skyward-block",
+]
+
+[[package]]
+name = "skyward-dsu"
+version = "0.6.1"
+dependencies = [
+ "anyhow",
+ "libc",
+ "sha2 0.10.9",
+ "skyward-lp",
+ "tempfile",
+ "zerocopy",
 ]
 
 [[package]]
@@ -2816,6 +2829,7 @@ dependencies = [
  "quote",
  "serde",
  "serde_json",
+ "skyward-dsu",
  "skyward-info",
  "skyward-install",
  "skyward-ksu",

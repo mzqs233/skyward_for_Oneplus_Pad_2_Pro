@@ -24,6 +24,7 @@ use crate::term::{self, Term, TermKey};
 use crate::texts;
 use crate::theme::Theme;
 use crate::widgets::{self, Bar, Bolt, Cap, Layer, WlanMark};
+use skyward_dsu::{DsuBootMode, DsuOverview, DsuSlot, DsuStatus};
 use skyward_info::DeviceInfo;
 use skyward_install::{Candidate as FlashCandidate, Event, ImageKind, Outcome, Place as FlashPlace, Reflash, Refusal, Stage, Target as FlashTarget};
 use skyward_ksu::{BootState, KsuModule};
@@ -44,6 +45,7 @@ mod backup;
 mod brightness;
 mod decrypt;
 mod draw;
+mod dsu;
 mod editing;
 mod entry;
 mod filesystem;
@@ -75,6 +77,7 @@ mod wlan;
 pub use backup::*;
 pub use brightness::*;
 pub use decrypt::*;
+pub use dsu::*;
 pub use entry::*;
 pub use filesystem::*;
 pub use frame::*;
@@ -226,6 +229,8 @@ pub enum Screen {
     KernelSu,
     /// One KernelSU module, to enable, disable or delete it.
     KernelSuModule,
+    /// Android Dynamic System Updates (DSU) slot and boot-mode management.
+    Dsu,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,6 +279,16 @@ pub enum Confirm {
     KsuRestore,
     /// Delete the selected KernelSU module from /data/adb/modules.
     DeleteKsuModule,
+    /// Apply the selected next-boot mode for a DSU slot.
+    DsuApplyMode,
+    /// Wipe the selected DSU slot's userdata_gsi backing image in place.
+    DsuWipeUserdata,
+    /// Reallocate the selected DSU slot's userdata_gsi to a new size (wiping DSU data).
+    DsuResizeUserdata,
+    /// Mark the selected DSU slot for cleanup by gsid on next stock boot.
+    DsuMarkWipe,
+    /// Delete the selected DSU slot's data and metadata immediately.
+    DsuDeleteNow,
 }
 
 /// What a control does when touched.
@@ -495,6 +510,20 @@ pub enum Action {
     KsuToggleModule,
     /// Disable all installed KernelSU modules at once (bootloop rescue).
     KsuDisableAllModules,
+    /// Select which installed DSU slot to inspect and manage.
+    PickDsuSlot(usize),
+    /// Select the next-boot mode for the current DSU slot.
+    PickDsuMode(DsuBootMode),
+    /// Ask to confirm wiping the selected DSU slot's userdata image.
+    AskDsuWipeUserdata,
+    /// Open or toggle the DSU userdata resize preset picker.
+    AskDsuResize,
+    /// Pick a target size in bytes for DSU userdata resizing.
+    PickDsuResize(u64),
+    /// Ask to confirm marking/deleting the selected DSU slot.
+    AskDsuRemove,
+    /// Re-read DSU metadata from `/metadata/gsi/dsu`.
+    ReadDsu,
     /// A control whose work is not wired up yet; touching it says so.
     Unavailable(&'static str),
 }
@@ -758,6 +787,18 @@ pub enum Effect {
     KsuDisableAllModules,
     /// Delete module `id` immediately from `/data/adb/modules`.
     KsuDeleteModule(String),
+    /// Read DSU slots and status from `/metadata/gsi/dsu`.
+    ReadDsu,
+    /// Switch next-boot mode (stock, one-shot, sticky) for `slot`.
+    DsuApplyMode { slot: String, mode: DsuBootMode },
+    /// Zero the head of `slot`'s `userdata_gsi` backing image in place.
+    DsuWipeUserdata(String),
+    /// Reallocate `slot`'s `userdata_gsi` backing image to `bytes` (wiping DSU data).
+    DsuResizeUserdata { slot: String, bytes: u64 },
+    /// Mark `slot` with `install_status = wipe` for cleanup on next stock boot.
+    DsuMarkWipe(String),
+    /// Remove `slot`'s data and metadata immediately.
+    DsuDeleteSlot(String),
 }
 
 enum Drag {

@@ -1,8 +1,11 @@
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use std::fs::{File, OpenOptions};
+#[cfg(unix)]
 use std::io::{Seek, SeekFrom};
 use std::mem::size_of;
+#[cfg(unix)]
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 use zerocopy::byteorder::little_endian::{U16, U32, U64};
@@ -388,6 +391,7 @@ fn align(device: &BlockDevice, sector: u64) -> Result<u64> {
 /// Read the metadata for `slot` (0 is _a, 1 is _b) from a super partition
 /// or an image of its start. A damaged primary geometry or metadata copy is
 /// replaced by its backup, and the damage is listed in `damaged`.
+#[cfg(unix)]
 pub fn read(super_dev: &Path, slot: u32) -> Result<Metadata> {
     let file = File::open(super_dev).with_context(|| format!("open {}", super_dev.display()))?;
     let at = |offset: u64, len: usize| -> Result<Vec<u8>> {
@@ -456,6 +460,7 @@ pub fn is_geometry(block: &[u8]) -> bool {
 /// reads, or the two differ, they are first made the same, so that one of
 /// them reads at every moment of the writing; then the primary copy is
 /// written, and the backup after it.
+#[cfg(unix)]
 pub fn write(super_dev: &Path, md: &Metadata, slots: &[u32]) -> Result<()> {
     let blob = serialize(md)?;
     let mut file = OpenOptions::new().read(true).write(true).open(super_dev).with_context(|| format!("open {}", super_dev.display()))?;
@@ -492,6 +497,7 @@ pub fn write(super_dev: &Path, md: &Metadata, slots: &[u32]) -> Result<()> {
 }
 
 /// The bytes of a metadata copy in `buf` that reads, its header and tables.
+#[cfg(unix)]
 fn copy(geometry: &Geometry, buf: &[u8]) -> Option<Vec<u8>> {
     parse_metadata(geometry, buf, None).ok()?;
     let (header, _) = RawHeader::read_from_prefix(buf).ok()?;
@@ -501,6 +507,7 @@ fn copy(geometry: &Geometry, buf: &[u8]) -> Option<Vec<u8>> {
 /// Check that `md` describes a super of `size` bytes: its copies fit before
 /// the first sector partitions may take, and every extent lies on its block
 /// device.
+#[cfg(unix)]
 fn check(md: &Metadata, size: u64) -> Result<()> {
     let first = md.block_devices.first().context("no block devices")?;
     ensure!(first.size == size, "{} holds {size} bytes, and its metadata says {}", first.partition_name, first.size);
@@ -607,6 +614,26 @@ fn serialize(md: &Metadata) -> Result<Vec<u8>> {
     Ok([&header.as_bytes()[..header_size], &tables].concat())
 }
 
+/// Serialize `md` as a standalone `libfiemap` metadata image: a 4096-byte
+/// geometry block followed by a single serialized metadata copy.
+pub fn serialize_image(md: &Metadata) -> Result<Vec<u8>> {
+    let blob = serialize(md)?;
+    let max_size = md.geometry.metadata_max_size.max((blob.len() as u32).div_ceil(4096) * 4096);
+    let mut geom = RawGeometry::new_zeroed();
+    geom.magic = U32::new(GEOMETRY_MAGIC);
+    geom.struct_size = U32::new(size_of::<RawGeometry>() as u32);
+    geom.metadata_max_size = U32::new(max_size);
+    geom.metadata_slot_count = U32::new(md.geometry.metadata_slot_count.max(1));
+    geom.logical_block_size = U32::new(md.geometry.logical_block_size);
+    let checksum = sha256(geom.as_bytes());
+    geom.checksum = checksum;
+
+    let mut out = vec![0u8; GEOMETRY_SIZE as usize];
+    out[..size_of::<RawGeometry>()].copy_from_slice(geom.as_bytes());
+    out.extend_from_slice(&blob);
+    Ok(out)
+}
+
 impl Geometry {
     fn parse(block: &[u8]) -> Result<Geometry> {
         let (raw, _) = RawGeometry::read_from_prefix(block).map_err(|_| anyhow!("short geometry block"))?;
@@ -634,6 +661,7 @@ impl Geometry {
         RESERVED_BYTES + GEOMETRY_SIZE * 2 + u64::from(self.metadata_max_size) * u64::from(slot)
     }
 
+    #[cfg(unix)]
     fn backup_offset(&self, slot: u32) -> u64 {
         self.primary_offset(slot) + u64::from(self.metadata_max_size) * u64::from(self.metadata_slot_count)
     }
@@ -689,13 +717,14 @@ fn suffixed(name: String, flagged: bool, slot: Option<u32>) -> Result<String> {
 }
 
 fn parse_metadata(geometry: &Geometry, buf: &[u8], slot: Option<u32>) -> Result<Metadata> {
-    ensure!(buf.len() >= size_of::<RawHeader>(), "short metadata copy");
+    ensure!(buf.len() >= HEADER_V1_0_SIZE, "short metadata copy");
     let mut header = RawHeader::new_zeroed();
     header.as_mut_bytes()[..HEADER_V1_0_SIZE].copy_from_slice(&buf[..HEADER_V1_0_SIZE]);
     ensure!(header.magic.get() == HEADER_MAGIC, "bad magic {:#x}", header.magic.get());
     let (major, minor) = (header.major_version.get(), header.minor_version.get());
     ensure!(major == MAJOR_VERSION && minor <= MINOR_VERSION_MAX, "unsupported version {major}.{minor}");
     let expected = if minor < VERSION_FOR_EXPANDED_HEADER { HEADER_V1_0_SIZE } else { size_of::<RawHeader>() };
+    ensure!(buf.len() >= expected, "short metadata copy");
     let header_size = header.header_size.get() as usize;
     ensure!(header_size == expected, "header size {header_size} for version {major}.{minor}");
     header.as_mut_bytes()[HEADER_V1_0_SIZE..header_size].copy_from_slice(&buf[HEADER_V1_0_SIZE..header_size]);
@@ -745,10 +774,12 @@ fn parse_metadata(geometry: &Geometry, buf: &[u8], slot: Option<u32>) -> Result<
         })
         .collect::<Result<Vec<_>>>()?;
     let super_device = block_devices.first().context("no block devices")?;
-    ensure!(
-        geometry.metadata_region() <= super_device.first_logical_sector * SECTOR_SIZE,
-        "metadata overlaps the partitions"
-    );
+    if slot.is_some() {
+        ensure!(
+            geometry.metadata_region() <= super_device.first_logical_sector * SECTOR_SIZE,
+            "metadata overlaps the partitions"
+        );
+    }
 
     let extents = header
         .extents
@@ -817,4 +848,59 @@ fn parse_metadata(geometry: &Geometry, buf: &[u8], slot: Option<u32>) -> Result<
         block_devices,
         damaged: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serialize_image_round_trips_through_read_image() {
+        let md = Metadata {
+            geometry: Geometry {
+                metadata_max_size: 65536,
+                metadata_slot_count: 1,
+                logical_block_size: 4096,
+            },
+            major_version: MAJOR_VERSION,
+            minor_version: 2,
+            header_flags: 0,
+            partitions: vec![
+                Partition {
+                    name: "system_gsi".into(),
+                    attributes: ATTR_READONLY,
+                    group: 0,
+                    extents: vec![Extent::Linear { sectors: 4096, device: 0, sector: 0 }],
+                },
+                Partition {
+                    name: "userdata_gsi".into(),
+                    attributes: 0,
+                    group: 0,
+                    extents: vec![Extent::Linear { sectors: 8192, device: 0, sector: 4096 }],
+                },
+            ],
+            groups: vec![Group {
+                name: "default".into(),
+                maximum_size: 0,
+            }],
+            block_devices: vec![BlockDevice {
+                partition_name: "super".into(),
+                first_logical_sector: 0,
+                alignment: 4096,
+                alignment_offset: 0,
+                size: 12288 * SECTOR_SIZE,
+            }],
+            damaged: Vec::new(),
+        };
+
+        let bytes = serialize_image(&md).unwrap();
+        let dir = std::env::temp_dir().join(format!("skyward-lp-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("lp_metadata");
+        std::fs::write(&path, &bytes).unwrap();
+        let read_back = read_image(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(read_back, md);
+    }
 }

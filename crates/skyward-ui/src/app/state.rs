@@ -276,6 +276,18 @@ pub struct State {
     pub ksu_modules: Option<Result<Vec<KsuModule>, String>>,
     /// ID of the module currently inspected on [`Screen::KernelSuModule`].
     pub ksu_module: Option<String>,
+    /// Installed DSU slots and status read from `/metadata/gsi/dsu`.
+    pub dsu: Option<Result<DsuOverview, String>>,
+    /// Name of the DSU slot currently selected on [`Screen::Dsu`].
+    pub dsu_slot: Option<String>,
+    /// Pending next-boot mode picked for the selected DSU slot.
+    pub dsu_mode: Option<DsuBootMode>,
+    /// Pending destructive confirmation expanded on [`Screen::Dsu`].
+    pub dsu_ask: Option<DsuAsk>,
+    /// Selected preset size in bytes for resizing the selected DSU slot's userdata.
+    pub dsu_resize_pick: Option<u64>,
+    /// Active background `userdata_gsi` resize job.
+    pub dsu_resize_job: Option<DsuResizeJob>,
 }
 
 impl Default for State {
@@ -390,6 +402,12 @@ impl Default for State {
             ksu_job: None,
             ksu_modules: None,
             ksu_module: None,
+            dsu: None,
+            dsu_slot: None,
+            dsu_mode: None,
+            dsu_ask: None,
+            dsu_resize_pick: None,
+            dsu_resize_job: None,
         }
     }
 }
@@ -541,6 +559,46 @@ impl State {
     /// Whether a KernelSU boot patch or restore is currently under way.
     pub fn ksu_working(&self) -> bool {
         self.ksu_job.as_ref().is_some_and(|j| j.outcome.is_none())
+    }
+
+    /// The DSU slot currently selected on [`Screen::Dsu`].
+    pub fn selected_dsu_slot(&self) -> Option<&DsuSlot> {
+        let ov = self.dsu.as_ref()?.as_ref().ok()?;
+        if let Some(name) = self.dsu_slot.as_deref()
+            && let Some(slot) = ov.slots.iter().find(|s| s.name == name)
+        {
+            return Some(slot);
+        }
+        ov.slots.iter().find(|s| s.active).or_else(|| ov.slots.first())
+    }
+
+    /// Effective boot mode currently configured for `slot`.
+    pub fn current_dsu_mode(&self, slot: &DsuSlot) -> DsuBootMode {
+        if !slot.active {
+            return DsuBootMode::Stock;
+        }
+        match slot.status {
+            DsuStatus::EnabledSticky => DsuBootMode::Sticky,
+            DsuStatus::EnabledOneShot => DsuBootMode::OneShot,
+            DsuStatus::BootAttempts { one_shot: true, .. } => DsuBootMode::OneShot,
+            DsuStatus::BootAttempts { one_shot: false, .. } => DsuBootMode::Sticky,
+            DsuStatus::Disabled | DsuStatus::PendingWipe | DsuStatus::Unknown(_) => DsuBootMode::Stock,
+        }
+    }
+
+    /// Resize presets that fit within available space on `/data` (keeping headroom).
+    pub fn dsu_resize_options(&self, slot: &DsuSlot) -> Vec<u64> {
+        let Some(free) = slot.data_free_bytes else {
+            return Vec::new();
+        };
+        let budget = free
+            .saturating_add(slot.userdata_bytes)
+            .saturating_sub(skyward_dsu::RESIZE_HEADROOM_BYTES);
+        skyward_dsu::RESIZE_PRESETS
+            .iter()
+            .copied()
+            .filter(|&size| size <= budget)
+            .collect()
     }
 
     /// What the list open under the file manager's round button offers in

@@ -1,0 +1,20 @@
+[package]
+name = "skyward-dsu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+skyward-lp = { path = "../skyward-lp" }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+sha2 = "0.10.9"
+tempfile = "3.27.0"
+zerocopy = { version = "0.8.63", features = ["derive"] }

@@ -822,6 +822,7 @@ mod tests {
             Screen::Update,
             Screen::SkywardUpdate,
             Screen::KernelSu,
+            Screen::Dsu,
             Screen::License,
             Screen::FontLicense,
             Screen::Slot,

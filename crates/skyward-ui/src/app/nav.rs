@@ -296,6 +296,16 @@ impl App {
                 self.state.ksu_module = None;
                 self.state.asking_delete = false;
             }
+            Screen::Dsu => {
+                if self.state.dsu_resize_job.is_some() {
+                    self.say(l.pick(texts::toast::back::WAIT), now);
+                    return false;
+                }
+                self.state.dsu_mode = None;
+                self.state.dsu_ask = None;
+                self.state.dsu_resize_pick = None;
+                self.state.confirm = 0.0;
+            }
             // A restore that has begun writing cannot be stopped.
             Screen::BackupJob => {
                 let job = self.state.backup_job.as_ref().expect("the backup page shows work");
@@ -421,6 +431,7 @@ impl App {
                 vec![Effect::CheckSkyward]
             }
             Screen::KernelSu => vec![Effect::ReadKsu],
+            Screen::Dsu => vec![Effect::ReadDsu],
             Screen::Wlan if self.state.wlan.as_ref().is_some_and(|w| w.power == Power::On) => vec![Effect::ScanWlan],
             _ => Vec::new(),
         }

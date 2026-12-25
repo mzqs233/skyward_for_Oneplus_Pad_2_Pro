@@ -1123,6 +1123,33 @@ pub fn ksu_disabled_all(l: Lang, count: usize) -> String {
     }
 }
 
+pub fn dsu_mode_applied(l: Lang) -> &'static str {
+    l.pick(texts::dsu::TOAST_MODE_APPLIED)
+}
+
+pub fn dsu_userdata_wiped(l: Lang) -> &'static str {
+    l.pick(texts::dsu::TOAST_USERDATA_WIPED)
+}
+
+pub fn dsu_marked_wipe(l: Lang) -> &'static str {
+    l.pick(texts::dsu::TOAST_MARKED_WIPE)
+}
+
+pub fn dsu_deleted(l: Lang) -> &'static str {
+    l.pick(texts::dsu::TOAST_DELETED)
+}
+
+pub fn dsu_resized(l: Lang) -> &'static str {
+    l.pick(texts::dsu::TOAST_RESIZED)
+}
+
+pub fn dsu_resize_sub(l: Lang, current: u64, free: Option<u64>) -> String {
+    match free {
+        Some(free) => texts::dsu::resize_current_free(l, bytes(current), bytes(free)),
+        None => bytes(current),
+    }
+}
+
 /// How the terminal page's shell ended.
 pub fn term_end(l: Lang, end: &TermEnd) -> String {
     match end {

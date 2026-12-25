@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use skyward_lp::{read, read_image, write, Extent, Geometry, ATTR_READONLY, ATTR_UPDATED, HEADER_FLAG_VIRTUAL_AB_DEVICE};
 use std::io::Read;
 use std::path::{Path, PathBuf};
